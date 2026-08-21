@@ -1,0 +1,61 @@
+{
+  "name": "obsidian-bases-adapter",
+  "version": "0.1.0",
+  "description": "Read an Obsidian .base headless — the same files, rows, groups and limits a rendered Bases view would show — and register custom Bases view types.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test:canary": "node test/canary.mjs",
+    "prepublishOnly": "npm run build"
+  },
+  "peerDependencies": {
+    "obsidian": ">=1.7.2"
+  },
+  "peerDependenciesMeta": {
+    "obsidian": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "esbuild": "^0.20.0",
+    "obsidian": "^1.7.2",
+    "typescript": "^5.4.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "bases",
+    "base",
+    "query",
+    "headless"
+  ],
+  "author": "mdelobelle",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mdelobelle/obsidian-bases-adapter.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mdelobelle/obsidian-bases-adapter/issues"
+  },
+  "homepage": "https://github.com/mdelobelle/obsidian-bases-adapter#readme"
+}
