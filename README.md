@@ -80,6 +80,24 @@ The fixture vault is deliberately small and deterministic: three books, one movi
 one base with a filter, a two-key sort, a `groupBy`, so a single run says whether filtering,
 ordering, grouping and value-reading all still hold.
 
+## Releasing
+
+The first publish is manual, because npm's trusted publishing is configured on a package that
+already exists:
+
+```sh
+npm login            # opens a browser; the credential stays on your machine
+npm publish --access public
+```
+
+Then, once on npmjs.com → the package → **Settings → Trusted publisher → GitHub Actions**, with
+this repository and the workflow filename `publish.yml`. After that, publishing a GitHub release
+publishes the package: no npm token is stored anywhere, and the tarball carries provenance
+naming the commit and the workflow that built it.
+
+Before any release, run the canary against the Obsidian version you mean to support, and record
+that version in this README.
+
 ## License
 
 MIT
