@@ -1,0 +1,32 @@
+# Publishes to npm on a GitHub release, without a token.
+#
+# npm's trusted publishing signs a short-lived OIDC token for this exact workflow, so nothing
+# long-lived is stored in the repository — and the published package carries provenance saying
+# which commit and which workflow built it.
+#
+# One-time setup, after the first manual publish (trusted publishing is configured on a package
+# that already exists): npmjs.com → the package → Settings → Trusted publisher → GitHub Actions,
+# with this repository and the filename `publish.yml`.
+name: publish
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # required for OIDC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      # Trusted publishing needs npm 11.5.1+, newer than what the Node image ships.
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm publish
