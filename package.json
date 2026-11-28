@@ -1,6 +1,6 @@
 {
   "name": "obsidian-bases-adapter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read an Obsidian .base headless — the same files, rows, groups and limits a rendered Bases view would show — and register custom Bases view types.",
   "type": "module",
   "main": "./dist/index.js",

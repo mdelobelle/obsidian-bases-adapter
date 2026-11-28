@@ -40,7 +40,8 @@ value from it, so your bundler has nothing extra to externalise.
 | `onCorePluginChange(app, cb)` | Calls back when a core plugin is enabled or disabled, so the check above can be re-run. Bases can be turned on after your plugin loaded, and nothing else says so. Returns an unsubscribe. |
 | `listBaseViews(app, basePath)` | The view names defined in a `.base`, in file order (first = default). |
 | `getBaseFiles(app, basePath, viewName?, contextFilePath?)` | The files a view matches. |
-| `getBaseRows(app, basePath, viewName?, contextFilePath?)` | `{ columns, rows, groups, groupBy }` — the view's own columns, its rows sorted and limited, and its groups when it defines `groupBy`. |
+| `getBaseRows(app, basePath, viewName?, contextFilePath?)` | `{ columns, rows, groups, groupBy, problems }` — the view's own columns, its rows sorted and limited, and its groups when it defines `groupBy`. |
+| `queryBase(app, yaml, { anchor, viewName?, contextFilePath? })` | The same result for a query given as `.base` YAML, parsed in memory and written nowhere: a query composed on the fly. `anchor` is any `.base` of yours, only read to reach Bases' parser. |
 | `registerBasesView(app, viewId, registration)` | Registers a custom view type. Returns the function that deregisters it — call it on unload. |
 
 `contextFilePath` is the note that resolves `this.file` in the view's filters and formulas,
@@ -48,6 +49,23 @@ which is what an embedded base uses. Omit it and `this.file` is null.
 
 Every call throws `BasesUnavailableError` when the internals are not where it expects them, so a
 consumer can degrade politely instead of breaking at load time.
+
+`problems` lists the filter expressions that did not parse and the errors thrown while
+evaluating them, with the number of files. Bases drops those silently — a filter in error
+matches nothing — so an empty result with problems is a broken query, not an empty one:
+
+```ts
+const { rows, problems } = await queryBase(app, [
+  "filters:",
+  "  and:",
+  '    - fileClass == "Task"',
+  '    - Delegate.contains(link("Julien Morel"))',
+  "views:",
+  "  - type: table",
+  "    name: Delegated",
+  "    order: [file.name, Status, DueDate]",
+].join("\n"), { anchor: "System/query.base" });
+```
 
 ## What is guaranteed, and what is not
 
@@ -60,7 +78,7 @@ Nothing here is public API on Obsidian's side. What this package offers instead:
 - **failures are loud and local**. When Obsidian moves, `src/index.ts` is the only file expected
   to change.
 
-Verified against **Obsidian 1.11.7** (August 2026), on macOS. The sequence was originally proven
+Verified against **Obsidian 1.15.1** (November 2026), on macOS. The sequence was originally proven
 against 1.13.2 on the Fileclass plugin, which is where this code comes from.
 
 ## The verification protocol
@@ -76,7 +94,8 @@ npm run test:canary
 No plugin needs enabling — the core Bases plugin is enough. Exit codes: `0` all good, `1` a
 check failed (the internals moved), `2` the harness could not reach Obsidian.
 
-The fixture vault is deliberately small and deterministic: three books, one movie, one author,
+The canary connects to the window whose vault is the fixture vault, so other vaults may stay
+open in the same Obsidian. The fixture vault is deliberately small and deterministic: three books, one movie, one author,
 one base with a filter, a two-key sort, a `groupBy`, so a single run says whether filtering,
 ordering, grouping and value-reading all still hold.
 

@@ -17,11 +17,37 @@ async function listTargets() {
 	return res.json();
 }
 
+async function openSocket(url) {
+	const ws = new WebSocket(url);
+	await new Promise((resolve, reject) => {
+		ws.addEventListener("open", resolve, { once: true });
+		ws.addEventListener("error", () => reject(new Error("CDP WebSocket error")), {
+			once: true,
+		});
+	});
+	return ws;
+}
+
+/** One expression on a socket of its own, before the session's handlers are attached. */
+function evaluateOn(ws, expression) {
+	return new Promise((resolve) => {
+		const onMessage = (event) => {
+			const msg = JSON.parse(event.data);
+			if (msg.id !== 0) return;
+			ws.removeEventListener("message", onMessage);
+			resolve(msg.result?.result?.value ?? null);
+		};
+		ws.addEventListener("message", onMessage);
+		ws.send(JSON.stringify({ id: 0, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+	});
+}
+
 /**
- * Opens a CDP session against the Obsidian renderer page.
+ * Opens a CDP session against the Obsidian renderer page — the one open on a vault whose path
+ * ends with `vaultSuffix` when given.
  * @throws a helpful error when nothing is listening on the debug port.
  */
-export async function connect() {
+export async function connect(vaultSuffix) {
 	let targets;
 	try {
 		targets = await listTargets();
@@ -35,19 +61,28 @@ export async function connect() {
 		);
 	}
 
-	const page = targets.find(
+	const pages = targets.filter(
 		(t) => t.type === "page" && String(t.url).startsWith("app://obsidian.md")
 	);
-	if (!page) throw new Error("No Obsidian renderer page found on the debug port.");
+	if (pages.length === 0) throw new Error("No Obsidian renderer page found on the debug port.");
 
-	const ws = new WebSocket(page.webSocketDebuggerUrl);
-	await new Promise((resolve, reject) => {
-		ws.addEventListener("open", resolve, { once: true });
-		ws.addEventListener("error", () => reject(new Error("CDP WebSocket error")), {
-			once: true,
-		});
-	});
-
+	// Several vaults can be open in the same Obsidian: take the window whose vault is `vaultSuffix`,
+	// so the canary never evaluates anything in another vault. Without it, the first window.
+	let ws = null;
+	for (const page of pages) {
+		const candidate = await openSocket(page.webSocketDebuggerUrl);
+		if (!vaultSuffix) {
+			ws = candidate;
+			break;
+		}
+		const path = await evaluateOn(candidate, "window.app?.vault?.adapter?.getBasePath?.() ?? null");
+		if (typeof path === "string" && path.endsWith(vaultSuffix)) {
+			ws = candidate;
+			break;
+		}
+		candidate.close();
+	}
+	if (ws === null) throw new Error(`No Obsidian window is open on a vault ending in ${vaultSuffix}.`);
 	let nextId = 1;
 	const pending = new Map();
 	ws.addEventListener("message", (event) => {

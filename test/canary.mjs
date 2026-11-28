@@ -74,7 +74,7 @@ const source = bundled.outputFiles[0].text;
 
 let cdp;
 try {
-	cdp = await connect();
+	cdp = await connect(FIXTURE);
 } catch (err) {
 	console.error(err.message);
 	process.exit(2);
@@ -128,6 +128,7 @@ try {
 				rows: r.rows.map((row) => ({ name: row.file.basename, values: row.values })),
 				groups: (r.groups ?? []).map((g) => ({ key: g.key, rows: g.rows.map((x) => x.file.basename) })),
 				groupBy: r.groupBy,
+				problems: r.problems,
 			};
 		},
 		[BASE, VIEW]
@@ -157,6 +158,57 @@ try {
 		"an empty value reads as null, not as the string \"null\"",
 		result.rows.every((r) => Object.values(r.values).every((v) => v !== "null")),
 		{ values: result.rows.map((r) => r.values) }
+	);
+
+	check("a valid base reports no problem", Array.isArray(result.problems) && result.problems.length === 0, { problems: result.problems });
+
+	// A query composed on the fly: the YAML of canary.base, parsed in memory with canary.base as
+	// the anchor, must give exactly what the file gives.
+	const adHoc = await cdp.evaluate(
+		async ([base, view]) => {
+			const yaml = await window.app.vault.adapter.read(base);
+			const r = await window.__basesAdapter.queryBase(window.app, yaml, { anchor: base, viewName: view });
+			return {
+				columns: r.columns,
+				rows: r.rows.map((row) => ({ name: row.file.basename, values: row.values })),
+				groups: (r.groups ?? []).map((g) => ({ key: g.key, rows: g.rows.map((x) => x.file.basename) })),
+				groupBy: r.groupBy,
+				problems: r.problems,
+			};
+		},
+		[BASE, VIEW]
+	);
+	check(
+		"queryBase on the same YAML gives the file's rows, columns and groups",
+		JSON.stringify({ ...adHoc, problems: undefined }) === JSON.stringify({ ...result, problems: undefined }),
+		{ adHoc }
+	);
+
+	const broken = await cdp.evaluate(async (base) => {
+		const run = async (expr) =>
+			(
+				await window.__basesAdapter.queryBase(
+					window.app,
+					`filters:\n  and:\n    - ${JSON.stringify(expr)}\nviews:\n  - type: table\n    name: q\n`,
+					{ anchor: base }
+				)
+			);
+		const unparsable = await run('rating > (3');
+		const unknownFn = await run('file.name.notAFunction()');
+		return {
+			unparsable: { rows: unparsable.rows.length, problems: unparsable.problems },
+			unknownFn: { rows: unknownFn.rows.length, problems: unknownFn.problems },
+		};
+	}, BASE);
+	check(
+		"queryBase reports a filter that does not parse, instead of an empty result alone",
+		broken.unparsable.rows === 0 && broken.unparsable.problems.length === 1 && broken.unparsable.problems[0].startsWith("rating > (3"),
+		broken.unparsable
+	);
+	check(
+		"queryBase reports an evaluation error, with the number of files",
+		broken.unknownFn.rows === 0 && broken.unknownFn.problems.length === 1 && /notAFunction/.test(broken.unknownFn.problems[0]),
+		broken.unknownFn
 	);
 
 	// Registering a view type: the other half of the surface, and the half that would fail

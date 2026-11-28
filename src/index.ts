@@ -23,6 +23,12 @@
  *   flow (keyless group last).
  * - Empty values are a null-value singleton (`toString() === "null"`), detected by identity
  *   via a probe on a nonexistent property.
+ * - The query class is minified and only reachable as the constructor of a loaded query; its
+ *   static `fromString(yaml)` is what `loadQuery()` calls on the file's text. `queryBase` loads
+ *   an anchor `.base` once to reach it, then parses the caller's YAML in memory.
+ * - A filter expression that does not parse is not an error: it becomes a rule whose
+ *   `formula.type` is "invalid", with a `parseError`, and matches nothing. A function unknown to
+ *   a value type throws at evaluation, file by file. Both are reported as `problems`.
  *
  * Nothing here imports a value from `obsidian` — only types — so the built module can be
  * evaluated inside a running Obsidian and handed its own `app`, which is how the canary
@@ -58,6 +64,7 @@ export interface BasesViewConfig {
 }
 
 export interface BasesQuery {
+    constructor: { fromString?(yaml: string): BasesQuery };
     views: BasesViewConfig[];
     filters: unknown;
     formulas: Record<string, unknown>;
@@ -144,6 +151,12 @@ export interface BaseQueryResult {
     rows: BaseRow[];
     /** Present only when the view defines `groupBy`. */
     groups: BaseGroup[] | null;
+    /**
+     * Filter expressions that did not parse, and errors thrown while evaluating them (each with
+     * the number of files concerned). Bases itself drops those silently — a filter in error
+     * matches nothing — so an empty result with problems is a broken query, not an empty one.
+     */
+    problems: string[];
 }
 
 export class BasesUnavailableError extends Error {
@@ -277,11 +290,15 @@ function getEntryClass(
     return probe._local.constructor as new (ctx: BasesContext, file: TFile) => BasesEntry;
 }
 
-/** Replicates the plugin's own runQuery filtering loop, minus the DOM gate. */
+/**
+ * Replicates the plugin's own runQuery filtering loop, minus the DOM gate. `errors` counts the
+ * evaluation errors by message (the files concerned are excluded, as natively).
+ */
 function collectMatchingEntries(
     app: App,
     ctx: BasesContext,
-    EntryCls: new (ctx: BasesContext, file: TFile) => BasesEntry
+    EntryCls: new (ctx: BasesContext, file: TFile) => BasesEntry,
+    errors?: Map<string, number>
 ): Map<TFile, BasesEntry> {
     const results = new Map<TFile, BasesEntry>();
     for (const f of app.vault.getFiles()) {
@@ -290,11 +307,30 @@ function collectMatchingEntries(
         try {
             const entry = new EntryCls(ctx, f);
             if (!ctx.filter || ctx.filter.test(entry)) results.set(f, entry);
-        } catch {
+        } catch (err) {
             // Native behavior: files whose filter evaluation throws are excluded.
+            const message = err instanceof Error ? err.message : String(err);
+            errors?.set(message, (errors.get(message) ?? 0) + 1);
         }
     }
     return results;
+}
+
+/** The rules of a compiled filter tree that did not parse: `expression: parse error`. */
+function parseProblems(filter: unknown): string[] {
+    const out: string[] = [];
+    const seen = new Set<unknown>();
+    const walk = (node: unknown, depth: number): void => {
+        if (node === null || typeof node !== "object" || depth > 12 || seen.has(node)) return;
+        seen.add(node);
+        const rule = (node as { rule?: { text?: unknown; formula?: { type?: unknown; parseError?: unknown } } }).rule;
+        if (rule?.formula?.type === "invalid") {
+            out.push(`${String(rule.text)}: ${String(rule.formula.parseError ?? "unable to parse")}`);
+        }
+        for (const v of Object.values(node as Record<string, unknown>)) walk(v, depth + 1);
+    };
+    walk(filter, 0);
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -347,7 +383,43 @@ export async function getBaseRows(
     contextFilePath?: string | null
 ): Promise<BaseQueryResult> {
     const { embed, query, baseFile } = await createHeadlessController(app, basePath);
-    const cfg = resolveViewConfig(query, viewName);
+    return runRows(app, embed, query, resolveViewConfig(query, viewName), baseFile, contextFilePath);
+}
+
+/**
+ * Runs a query given as `.base` YAML — the same `filters`, `formulas` and `views` a `.base` file
+ * holds — without writing it anywhere: what an agent or a command composes on the fly. The
+ * result is the one `getBaseRows` gives for a file with that text.
+ *
+ * `anchor` is the vault path of any `.base` (a file of your own, kept for this): it is only read,
+ * once per call, to reach Bases' query parser, which has no other handle.
+ *
+ * @throws when the YAML does not parse, has no such view, or the anchor is missing.
+ */
+export async function queryBase(
+    app: App,
+    yaml: string,
+    options: { anchor: string; viewName?: string | null; contextFilePath?: string | null }
+): Promise<BaseQueryResult> {
+    const { embed, query: anchorQuery, baseFile } = await createHeadlessController(app, options.anchor);
+    const fromString = anchorQuery.constructor.fromString;
+    if (typeof fromString !== "function") throw new BasesUnavailableError("the query class has no fromString");
+    const query = fromString.call(anchorQuery.constructor, yaml);
+    if (!query || !Array.isArray(query.views) || query.views.length === 0) {
+        throw new Error("The query defines no view: add a `views:` entry (type: table).");
+    }
+    return runRows(app, embed, query, resolveViewConfig(query, options.viewName), baseFile, options.contextFilePath);
+}
+
+/** The rows of one view of a loaded query (shared by getBaseRows and queryBase). */
+function runRows(
+    app: App,
+    embed: BasesEmbed,
+    query: BasesQuery,
+    cfg: BasesViewConfig,
+    baseFile: TFile,
+    contextFilePath?: string | null
+): BaseQueryResult {
     const ctrl = embed.controller;
     ctrl.query = query;
     ctrl.viewName = cfg.name; // notifyView re-resolves the view config by name
@@ -355,7 +427,12 @@ export async function getBaseRows(
     const ctx = ctrl.buildBasesContext(cfg.filters);
     ctrl.ctx = ctx;
     const EntryCls = getEntryClass(app, ctx, baseFile);
-    ctrl.results = collectMatchingEntries(app, ctx, EntryCls);
+    const errors = new Map<string, number>();
+    ctrl.results = collectMatchingEntries(app, ctx, EntryCls, errors);
+    const problems = [
+        ...parseProblems(ctx.filter),
+        ...[...errors].map(([message, n]) => `${message} (${n} file${n > 1 ? "s" : ""})`),
+    ];
 
     // Headless table view in the controller's detached container: notifyView
     // evaluates relevant properties then builds the official dataset.
@@ -389,6 +466,7 @@ export async function getBaseRows(
 
     return {
         columns,
+        problems,
         groupBy: cfg.groupBy ?? null,
         rows: ds.data.map(toRow), // already sorted + limited by the dataset ctor
         groups: cfg.groupBy
