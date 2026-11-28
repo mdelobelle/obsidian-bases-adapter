@@ -325,7 +325,9 @@ function parseProblems(filter: unknown): string[] {
         seen.add(node);
         const rule = (node as { rule?: { text?: unknown; formula?: { type?: unknown; parseError?: unknown } } }).rule;
         if (rule?.formula?.type === "invalid") {
-            out.push(`${String(rule.text)}: ${String(rule.formula.parseError ?? "unable to parse")}`);
+            const text = typeof rule.text === "string" ? rule.text : "(expression)";
+            const error = typeof rule.formula.parseError === "string" ? rule.formula.parseError : "unable to parse";
+            out.push(`${text}: ${error}`);
         }
         for (const v of Object.values(node as Record<string, unknown>)) walk(v, depth + 1);
     };
@@ -402,9 +404,9 @@ export async function queryBase(
     options: { anchor: string; viewName?: string | null; contextFilePath?: string | null }
 ): Promise<BaseQueryResult> {
     const { embed, query: anchorQuery, baseFile } = await createHeadlessController(app, options.anchor);
-    const fromString = anchorQuery.constructor.fromString;
-    if (typeof fromString !== "function") throw new BasesUnavailableError("the query class has no fromString");
-    const query = fromString.call(anchorQuery.constructor, yaml);
+    const QueryClass = anchorQuery.constructor;
+    if (typeof QueryClass.fromString !== "function") throw new BasesUnavailableError("the query class has no fromString");
+    const query = QueryClass.fromString(yaml);
     if (!query || !Array.isArray(query.views) || query.views.length === 0) {
         throw new Error("The query defines no view: add a `views:` entry (type: table).");
     }
@@ -449,7 +451,8 @@ function runRows(
 
     const columns = ds.properties;
     // Empty values are a singleton, not JS null: capture it by identity.
-    const nullSentinel = ds.data.length ? ds.data[0].getValue("note.__null_probe__") : null;
+    const first = ds.data[0];
+    const nullSentinel = first ? first.getValue("note.__null_probe__") : null;
     const toRow = (entry: BasesEntry): BaseRow => {
         const values: Record<string, string | null> = {};
         for (const id of columns) {
